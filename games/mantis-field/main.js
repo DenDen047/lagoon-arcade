@@ -1005,12 +1005,22 @@ function mateGame(fi, mi, placeId) {
   const card = openModal();
   card.innerHTML = `<h2>交尾させる<small>${esc(sp.name)}・メス No.${F.no} (約${len(F)}mm)・オス No.${M.no} (約${len(M)}mm)</small></h2>
     <p class="sub">${esc(place.text)} 画面を押しているあいだ、オスがそちらへ歩く。メスの視界 (黄色いところ) にオスを入れず、後ろから近づけよう。</p>
-    <div class="panelBox"></div><p class="feat"></p><div class="btns live"></div><div class="btns end"></div>`;
+    <div class="panelBox"></div><div class="meter hidden"><div class="meterFill"></div><span></span></div>
+    <p class="feat"></p><div class="btns live"></div><div class="btns end"></div>`;
   const pw = Math.min(340, window.innerWidth - 80), ph = Math.round(pw * 0.66);
   const { cv, c2 } = makeCanvas(pw, ph);
   cv.style.touchAction = 'none';
   card.querySelector('.panelBox').append(cv);
   const feat = card.querySelector('.feat'), live = card.querySelector('.live'), end = card.querySelector('.end');
+  // 交尾がどこまで進んだかのバー
+  const meter = card.querySelector('.meter'), meterFill = meter.querySelector('.meterFill'), meterLabel = meter.querySelector('span');
+  const setMeter = (k, label, cls) => {
+    meter.classList.remove('hidden');
+    meter.classList.toggle('warn', cls === 'warn');
+    meter.classList.toggle('stop', cls === 'stop');
+    meterFill.style.width = `${Math.round(Math.min(1, k) * 100)}%`;
+    meterLabel.textContent = label;
+  };
   const plat = Art.matePlace(c2, pw, ph, placeId);
   // 2匹とも、長いほうが足場の幅に対して決まった大きさになるように描く (ケースの中はせまい)
   const pxmm = (plat.x1 - plat.x0) * (placeId === 'inCase' ? 0.42 : 0.34) / Math.max(len(F), len(M));
@@ -1119,6 +1129,8 @@ function mateGame(fi, mi, placeId) {
     renderHUD();
     st.msg = '';
     feat.textContent = out.join(' ');
+    if (st.mated) setMeter(1, '交尾できた！');
+    else if (!meter.classList.contains('hidden')) setMeter(st.mateT / MATE.mate, '交尾できなかった', 'stop');
     end.innerHTML = '';
     addButtons(end, [{ label: 'メスのケースを見る', cls: 'next', onClick: () => (game.shelf[fi] === F ? openCase(fi) : null) }, { label: 'とじる' }]);
   }
@@ -1212,7 +1224,11 @@ function mateGame(fi, mi, placeId) {
           if (st.rescueT <= 0) finish('eaten');
         }
         if (!over) {
-          const tip = st.phase === 'caught' ? `のこり ${Math.ceil(st.rescueT)} 秒 ` : st.phase === 'mating' ? `交尾中… ${Math.min(100, Math.round(st.mateT / MATE.mate * 100))}% ` : '';
+          const tip = st.phase === 'caught' ? `のこり ${Math.ceil(st.rescueT)} 秒 ` : '';
+          if (st.phase === 'mating') {
+            const k = st.mateT / MATE.mate;
+            setMeter(k, `交尾中… ${Math.min(100, Math.round(k * 100))}%`, st.lookWin > 0 ? 'warn' : '');
+          }
           feat.textContent = `${tip}${st.msgT > 0 ? st.msg : st.phase === 'aim' ? 'メスがねらっている！ いったん離すか、気をそらそう。' : st.phase === 'mating' ? '目を離さずに見守ろう。' : st.phase === 'caught' ? st.msg : 'メスの後ろから近づけよう。'}`;
         }
       } else if (st.phase === 'done') {

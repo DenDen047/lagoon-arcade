@@ -139,8 +139,24 @@ function newGame() {
   for (const s of SPECIES) dex[s.id] = { seen: false, ided: false, raised: false, wintered: false, laid: false };
   const eggDex = {};
   for (const o of OOTHECAE) eggDex[o.id] = { seen: false, ided: false };
-  return { year: 1, season: 0, week: 0, searched: false, nextNo: 1, shelf: Array(SHELF_SLOTS).fill(null), eggs: [], dex, eggDex, log: [], hatchQueue: [] };
+  return { year: 1, season: 0, week: 0, searched: false, nextNo: 1, shelf: Array(SHELF_SLOTS).fill(null), eggs: [], dex, eggDex, log: [], hatchQueue: [], fam: {}, eggLog: {}, nextEgg: 1 };
 }
+
+/* 家系の記録。fam: 棚に置いたカマキリ (No. ごと) / eggLog: 連れて帰った卵鞘と、棚で産まれた卵鞘 (番号ごと)。
+   卵鞘には母と父、カマキリにはどの卵鞘から生まれたかを残し、家系図を描く */
+function registerMantis(m) {
+  game.fam[m.no] = { no: m.no, sp: m.sp, sex: m.sex, color: m.color, from: m.from, egg: m.egg || null, born: dateText(), stage: m.stage, end: null };
+}
+function endMantis(m, text) {
+  const r = game.fam && game.fam[m.no];
+  if (r) { r.end = text; r.stage = m.stage; }
+}
+function newEgg(o) {
+  const id = game.nextEgg++;
+  game.eggLog[id] = { id, at: dateText(), fate: null, child: null, mother: null, father: null, ...o };
+  return id;
+}
+const eggKind = (entry) => (typeof entry === 'number' ? game.eggLog[entry].sp : entry);
 
 function say(text) {
   game.log.push(text);
@@ -216,6 +232,7 @@ function advanceWeek() {
     }
     if (m.health <= 0) {
       events.push(`No.${m.no} ${sp.name}は、力つきてしまった。`);
+      endMantis(m, '力つきた');
       game.shelf[i] = null;
     } else if (!winterNow && m.sex && isAdultFemale(m)) {
       if (layWeek(m, events)) laidNow = true;
@@ -234,7 +251,7 @@ function advanceWeek() {
   say(`${dateText()}。`);
   if (ready.length) {
     game.eggs = game.eggs.filter((e) => !ready.includes(e));
-    game.hatchQueue = [...(game.hatchQueue || []), ...ready.map((e) => e.kind)];
+    game.hatchQueue = [...(game.hatchQueue || []), ...ready.map((e) => e.id || e.kind)];
   }
   save();
   if (game.hatchQueue && game.hatchQueue.length) { hatchNext(); return; }
@@ -256,14 +273,19 @@ function layWeek(m, events) {
   if (m.mated) {
     m.layIn--;
     if (m.layIn <= 0) {
-      m.mated = false;
       m.laid = (m.laid || 0) + 1;
+      m.clutch = (m.clutch || 0) + 1;
+      // 1回の交尾で卵鞘をいくつか産む。産み終えたら、また交尾させるまで産まない
+      m.eggsLeft = (m.eggsLeft || 1) - 1;
+      if (m.eggsLeft > 0) m.layIn = randInt(LAY.between);
+      else m.mated = false;
       // 幼虫で冬を越すサツマヒメカマキリの卵鞘は、冬が来る前に幼虫が生まれることにした (ゲームの都合)
       const soon = sp.overwinter === 'nymph';
-      game.eggs.push({ kind: m.sp, laid: true, soon });
+      const id = newEgg({ sp: m.sp, mother: m.no, father: m.mate || null });
+      game.eggs.push({ kind: m.sp, laid: true, soon, id });
       game.dex[m.sp].laid = true;
       if (game.eggDex[m.sp]) game.eggDex[m.sp].seen = true;
-      events.push(`No.${m.no} ${sp.name}が卵鞘を産んだ！ ${soon ? '次の週には、卵鞘から幼虫が生まれる。' : '春になると、卵鞘から幼虫が生まれる。'}`);
+      events.push(`No.${m.no} ${sp.name}が${m.clutch > 1 ? `${m.clutch}個目の` : ''}卵鞘を産んだ！ ${soon ? '次の週には、卵鞘から幼虫が生まれる。' : '春になると、卵鞘から幼虫が生まれる。'}`);
       laid = true;
     } else if (m.layIn === 1 && Math.random() < LAY.showSigns) m.signs = pickSigns();
   } else if (m.fakeWeeks > 0) {
@@ -287,7 +309,7 @@ function winterComes() {
   const soon = game.eggs.filter((e) => e.soon);
   if (soon.length) {
     game.eggs = game.eggs.filter((e) => !e.soon);
-    game.hatchQueue = [...(game.hatchQueue || []), ...soon.map((e) => e.kind)];
+    game.hatchQueue = [...(game.hatchQueue || []), ...soon.map((e) => e.id || e.kind)];
   }
   game.shelf.forEach((m, i) => {
     if (!m) return;
@@ -297,8 +319,9 @@ function winterComes() {
       return;
     }
     lines.push(m.stage >= ADULT
-      ? `No.${m.no} ${sp.name}は、${m.mated ? '卵鞘を産まないまま' : '成虫のまま'}冬をむかえ、一生を終えた。`
+      ? `No.${m.no} ${sp.name}は、${m.mated && !m.clutch ? '卵鞘を産まないまま' : '成虫のまま'}冬をむかえ、一生を終えた。`
       : `No.${m.no} ${sp.name}は、成虫になれないまま冬をむかえ、一生を終えた。`);
+    endMantis(m, '冬に一生を終えた');
     game.shelf[i] = null;
   });
   say('冬になった。');
@@ -326,6 +349,7 @@ function yearEnd() {
   modal(`${game.year}年目のまとめ<small>YEAR ${game.year}</small>`, html, [
     { label: '次の春へ', cls: 'next', onClick: nextSpring },
     { label: '図鑑を見る', onClick: () => showDex(yearEnd) },
+    { label: '家系図を見る', onClick: () => showFamily(yearEnd) },
   ]);
 }
 
@@ -334,7 +358,7 @@ function nextSpring() {
   game.season = 0;
   game.week = 0;
   game.searched = false;
-  game.hatchQueue = game.eggs.map((e) => e.kind);
+  game.hatchQueue = game.eggs.map((e) => e.id || e.kind);
   game.eggs = [];
   say(`${dateText()}。春になった。`);
   save();
@@ -346,17 +370,29 @@ function hatchNext() {
   scene = 'shelf';
   showHUD(true);
   if (!game.hatchQueue.length) { renderHUD(); return; }
-  // 途中で閉じても生まれた幼虫が消えないように、棚に置いてから列から外す
-  const kind = game.hatchQueue[0];
+  // 卵鞘は、幼虫を棚に置くときに列から外す (途中で閉じても、生まれた幼虫が消えない)
+  const entry = game.hatchQueue[0];
+  const rec = typeof entry === 'number' ? game.eggLog[entry] : null;
+  const kind = eggKind(entry);
   const done = () => { game.hatchQueue.shift(); save(); hatchNext(); };
   const sp = SP[kind];
+  const whose = rec && rec.mother ? `No.${rec.mother}が産んだ` : rec && rec.wild ? `${rec.place}で見つけた` : '';
   if (freeSlot() < 0) {
-    modal('卵鞘から幼虫が生まれた', `<p>${sp.name}の幼虫が生まれたけど、棚がいっぱいで育てられない。</p>`, [{ label: 'つぎへ', onClick: done }]);
+    if (rec) rec.fate = 'full';
+    modal('卵鞘から幼虫が生まれた', `<p>${esc(whose)}${sp.name}の卵鞘から幼虫が生まれたけど、棚がいっぱいで育てられない。</p>`, [{ label: 'つぎへ', onClick: done }]);
     return;
   }
-  const m = newMantis(kind, 0, '卵鞘から生まれた');
-  modal('卵鞘から幼虫が生まれた<small>HATCH</small>', `<p>${sp.name}の卵鞘から、小さい幼虫が生まれた！1匹を育てよう。</p>`, [
-    { label: '飼育ケースを用意する', cls: 'next', onClick: () => buildCase(m, null, (setup) => { placeMantis(m, setup); done(); }) },
+  const from = rec && rec.mother ? `No.${rec.mother}${rec.father ? `とNo.${rec.father}` : ''}の卵鞘から生まれた` : rec && rec.wild ? `${rec.place}で見つけた卵鞘から生まれた` : '卵鞘から生まれた';
+  const m = newMantis(kind, 0, from);
+  if (rec) m.egg = rec.id;
+  modal('卵鞘から幼虫が生まれた<small>HATCH</small>', `<p>${esc(whose)}${sp.name}の卵鞘から、小さい幼虫が生まれた！1匹を育てよう。</p>`, [
+    { label: '飼育ケースを用意する', cls: 'next', onClick: () => buildCase(m, null, (setup) => {
+      // 幼虫を棚に置くのと、卵鞘を列から外すのを、1回の保存にまとめる (同じ卵鞘から2回生まれないように)
+      game.hatchQueue.shift();
+      placeMantis(m, setup);
+      if (rec) { rec.fate = 'hatched'; rec.child = m.no; save(); }
+      hatchNext();
+    }) },
   ]);
 }
 
@@ -366,6 +402,7 @@ function placeMantis(m, setup) {
   m.no = game.nextNo++;
   m.setup = setup;
   game.shelf[i] = m;
+  registerMantis(m);
   say(`No.${m.no} ${SP[m.sp].name}を棚に置いた。`);
   save();
 }
@@ -801,7 +838,7 @@ function identifyEgg() {
       const html = `<p class="big">${ok ? '正解！' : 'ちがうみたい…'}</p><p>これは<b>${esc(egg.name)}</b>。</p>
         <p class="sub">マエモンカマキリの卵鞘はオオカマキリのと似ているが、全体的にオオカマキリよりやや丸っこい。マエモンカマキリは南西諸島に生息していて、オオカマキリは沖縄には生息していない。</p>`;
       modal(ok ? '見分けられた！' : '見分けられなかった', html, [
-        { label: '連れて帰る (春に幼虫が生まれる)', cls: 'next', onClick: () => { game.eggs.push({ kind: egg.id }); say(`${egg.name}を連れて帰った。`); save(); leaveField(); } },
+        { label: '連れて帰る (春に幼虫が生まれる)', cls: 'next', onClick: () => { game.eggs.push({ kind: egg.id, id: newEgg({ sp: egg.id, wild: true, place: `${regionName(field.place.region)}の${field.place.name}` }) }); say(`${egg.name}を連れて帰った。`); save(); leaveField(); } },
         { label: 'そっとしておく', onClick: leaveField },
       ]);
     };
@@ -931,7 +968,7 @@ function openCase(i) {
 function femaleHTML(m) {
   if (!m.sex || !isAdultFemale(m)) return '';
   const out = [];
-  if (m.mated) out.push('<p>交尾した。卵鞘を産むのを待とう。</p>');
+  if (m.mated) out.push(`<p>交尾した。${m.clutch ? `これまでに卵鞘を${m.clutch}個産んだ。まだ産むかもしれない。` : '卵鞘を産むのを待とう。'}</p>`);
   if (m.signs && m.signs.length) {
     out.push(`<h3>いつもとちがうようす</h3><ul>${m.signs.map((k) => `<li>${esc(LAY_SIGNS[k])}</li>`).join('')}</ul><p class="sub">${esc(SIGN_NOTE)}</p>`);
   }
@@ -1100,6 +1137,9 @@ function mateGame(fi, mi, placeId) {
     const out = [];
     if (st.mated) {
       F.mated = true;
+      F.mate = M.no;
+      F.clutch = 0;
+      F.eggsLeft = randInt(LAY.count);
       F.layIn = randInt(LAY.weeks);
       F.fakeWeeks = 0;
       // 次の週に産むときは、今週のうちに兆候が出ることがある
@@ -1120,10 +1160,11 @@ function mateGame(fi, mi, placeId) {
     if (kind === 'eaten') {
       const j = game.shelf.indexOf(M);
       if (j >= 0) game.shelf[j] = null;
+      endMantis(M, 'メスに食べられた');
       out.push('助けが間にあわず、オスはメスに食べられてしまった…。');
       say(`No.${M.no} ${sp.name}のオスが、メスに食べられてしまった。`);
     }
-    if (st.mated) out.push('交尾できた！ 卵鞘を産むのを待とう。すぐ〜数日以内に産卵する兆候が出ることがある。');
+    if (st.mated) out.push('交尾できた！ 卵鞘を産むのを待とう。すぐ〜数日以内に産卵する兆候が出ることがある。1回の交尾で、卵鞘をいくつか産む。');
     else if (kind !== 'abort') out.push('今回は交尾できなかった。');
     save();
     renderHUD();
@@ -1306,7 +1347,51 @@ function showDex(back) {
     `<details><summary><b>交尾</b></summary>${MATE_TEXT.map((t) => `<p>${esc(t)}</p>`).join('')}</details>`,
     `<details><summary><b>産卵</b></summary>${LAY_TEXT.map((t) => `<p>${esc(t)}</p>`).join('')}</details>`,
   ].join('');
-  addButtons(card.querySelector('.btns'), [{ label: 'とじる', onClick: back }]);
+  addButtons(card.querySelector('.btns'), [{ label: '家系図を見る', cls: 'next', onClick: () => showFamily(() => showDex(back)) }, { label: 'とじる', onClick: back }]);
+}
+
+/* ---------------- 家系図 ----------------
+   母 → 卵鞘 → 生まれた子 と下へのばす。父は卵鞘に書く。種類ごとに、野外で見つけたメスか卵鞘を根にする */
+function showFamily(back) {
+  const fam = (game && game.fam) || {}, eggs = Object.values((game && game.eggLog) || {});
+  const live = {};
+  if (game) game.shelf.forEach((m) => { if (m) live[m.no] = m; });
+  const recs = Object.values(fam);
+  const eggsOf = (no) => eggs.filter((e) => e.mother === no).sort((a, b) => a.id - b.id);
+  const childOf = (id) => recs.find((r) => r.egg === id);
+  const mantisNode = (r) => {
+    const m = live[r.no], stage = m ? m.stage : r.stage;
+    const status = `${STAGES[stage].name}・${m ? 'いま棚にいる' : r.end || '棚にいない'}`;
+    const origin = r.egg ? '' : `<small>${esc(r.from)}</small>`;
+    return `<span class="node ${r.sex}${m ? '' : ' gone'}"><i style="background:${esc(r.color)}"></i><b>${SEX_MARK[r.sex] || ''} No.${r.no}</b> ${esc(status)}${origin}</span>`;
+  };
+  const eggNode = (e) => {
+    const who = e.wild ? `${e.place}で見つけた` : e.mother ? `${e.at}に産まれた${e.father ? `・父 ♂No.${e.father}` : ''}` : '前の記録から';
+    const fate = e.child ? '' : e.fate === 'full' ? '・棚がいっぱいで育てられなかった' : '・まだ幼虫が生まれていない';
+    return `<span class="node egg">🥚 卵鞘 <small>${esc(who + fate)}</small></span>`;
+  };
+  const eggLi = (e) => {
+    const c = childOf(e.id);
+    return `<li>${eggNode(e)}${c ? `<ul>${mantisLi(c)}</ul>` : ''}</li>`;
+  };
+  const mantisLi = (r) => {
+    const es = r.sex === 'f' ? eggsOf(r.no) : [];
+    return `<li>${mantisNode(r)}${es.length ? `<ul>${es.map(eggLi).join('')}</ul>` : ''}</li>`;
+  };
+  let html = '';
+  for (const sp of SPECIES) {
+    const roots = [
+      ...recs.filter((r) => r.sp === sp.id && !r.egg && r.sex === 'f' && eggsOf(r.no).length).map(mantisLi),
+      ...eggs.filter((e) => e.sp === sp.id && !e.mother).map(eggLi),
+    ];
+    if (roots.length) html += `<h3>${esc(sp.name)}</h3><ul class="tree">${roots.join('')}</ul>`;
+  }
+  const card = openModal();
+  card.innerHTML = `<h2>家系図<small>FAMILY TREE</small></h2>
+    <p class="sub">母 → 卵鞘 → 生まれた子 の順に、下へつながる。父は卵鞘に書いてある。野外で連れて帰ったメスや卵鞘から始まる。</p>
+    ${html || '<p>まだ家系がない。同じ種類のオスとメスを交尾させて卵鞘を産ませるか、冬に卵鞘を連れて帰ると、ここに家系図ができる。</p>'}
+    <div class="btns"></div>`;
+  addButtons(card.querySelector('.btns'), [{ label: 'もどる', onClick: back }]);
 }
 
 /* ---------------- タイトル ---------------- */
@@ -1318,7 +1403,7 @@ function titleScreen() {
   const btns = [];
   if (saved) btns.push({ label: 'つづきから', cls: 'next', onClick: () => resume(saved) });
   btns.push({ label: 'はじめから', onClick: saved ? confirmNew : startNew });
-  btns.push({ label: '図鑑を見る', onClick: () => { game = saved; showDex(titleScreen); } });
+  btns.push({ label: '図鑑を見る', onClick: () => { game = saved; if (game) migrateSave(); showDex(titleScreen); } });
   modal('カマキリ採集飼育帳<small>MANTIS FIELD</small>',
     '<p>いろいろな場所でカマキリをさがして、種類を見分けよう。連れて帰ったら、ケースと足場と置き方を選んで飼育ケースを用意し、エサをあげて成虫まで育てよう。同じ種類のオスとメスがそろったら、交尾させて卵鞘を産ませよう。</p>', btns);
   $('modal').classList.add('low');
@@ -1339,17 +1424,31 @@ function startNew() {
 
 function resume(saved) {
   game = saved;
-  // 前のセーブにはオスとメスが無い。そのときは、ここで決める
-  const fix = (m, male) => { if (m && !m.sex) m.sex = male ? 'm' : Math.random() < 0.5 ? 'f' : 'm'; };
-  game.shelf.forEach((m) => fix(m));
-  if (game.field) fix(game.field.m, game.field.find && game.field.find.light);
-  save();
+  migrateSave();
   scene = 'shelf';
   showHUD(true);
   renderHUD();
   if (game.season > WINTER) yearEnd();
   else if (game.field) enterField(game.field);
   else if (game.hatchQueue && game.hatchQueue.length) hatchNext();
+}
+
+// 前のセーブを、いまの形に直して保存する
+function migrateSave() {
+  // 前のセーブにはオスとメスが無い。そのときは、ここで決める
+  const fix = (m, male) => { if (m && !m.sex) m.sex = male ? 'm' : Math.random() < 0.5 ? 'f' : 'm'; };
+  game.shelf.forEach((m) => fix(m));
+  if (game.field) fix(game.field.m, game.field.find && game.field.find.light);
+  // 前のセーブには家系の記録が無い。いま棚にいるカマキリと、持っている卵鞘から記録を始める
+  if (!game.fam) {
+    game.fam = {};
+    game.eggLog = {};
+    game.nextEgg = 1;
+    game.shelf.forEach((m) => { if (m) { registerMantis(m); game.fam[m.no].born = ''; } });
+    for (const e of game.eggs) if (!e.id) e.id = newEgg({ sp: e.kind, old: true, at: '' });
+    game.hatchQueue = (game.hatchQueue || []).map((k) => (typeof k === 'number' ? k : newEgg({ sp: k, old: true, at: '' })));
+  }
+  save();
 }
 
 /* ---------------- 画面の部品 ---------------- */

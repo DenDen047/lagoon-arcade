@@ -125,3 +125,19 @@ button[aria-pressed="true"] { background: #ffe7a8; border-color: #b07a1c; box-sh
 .meter.warn .meterFill { background: linear-gradient(90deg, #fbd9a8, #f29a7a); }
 .meter.stop .meterFill { background: #d8d1c2; }
 .meter span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: bold; color: #3d2c18; }
+
+/* 家系図 */
+.tree, .tree ul { list-style: none; margin: 0; padding: 0; }
+.tree ul { padding-left: 16px; }
+.tree li { position: relative; padding-left: 14px; }
+.tree > li { padding-left: 0; }
+.tree ul > li::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; border-left: 2px solid #c8b48a; }
+.tree ul > li:last-child::before { bottom: auto; height: 1.15em; }
+.tree ul > li::after { content: ''; position: absolute; left: 0; top: 1.15em; width: 11px; border-top: 2px solid #c8b48a; }
+.tree .node { display: inline-block; margin: 3px 0; padding: 3px 9px; border: 1.5px solid; border-radius: 9px; font-size: 13px; line-height: 1.45; }
+.tree .node small { display: block; font-size: 11px; color: #6a5a40; }
+.tree .node i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; border: 1px solid rgba(0,0,0,0.25); }
+.tree .node.f { background: #fde8ef; border-color: #d48aa3; }
+.tree .node.m { background: #e6f0fb; border-color: #8aaed4; }
+.tree .node.egg { background: #f5ead2; border-color: #b89a62; }
+.tree .node.gone { opacity: 0.7; }

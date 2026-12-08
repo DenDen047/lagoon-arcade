@@ -117,3 +117,4 @@ button[aria-pressed="true"] { background: #ffe7a8; border-color: #b07a1c; box-sh
 .mk { display: inline-block; min-width: 2.2em; color: #c48a12; }
 .dexEggs p { font-size: 14px; }
 .card .btns.sticky { position: sticky; bottom: -16px; margin: 12px -18px -16px; padding: 10px 18px 14px; background: #fffdf4; border-top: 1px solid #eadfc4; }
+.card p.sub.warn { background: #fbe6d4; color: #7a3d12; }

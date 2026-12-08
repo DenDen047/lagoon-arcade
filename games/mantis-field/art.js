@@ -176,14 +176,16 @@ const Art = (() => {
     return [u * u * p0[0] + 2 * u * t * c[0] + t * t * p1[0], u * u * p0[1] + 2 * u * t * c[1] + t * t * p1[1]];
   }
 
-  // おなか。幼虫はおなかを上に反らせる
+  // おなか。幼虫はおなかを上に反らせる。belly: お腹の膨らみ (1 がふつう) / wiggle: お腹を曲げ、お尻の先を動かす
   function abdomen(ctx, o, pal) {
     const adult = o.stage >= 3;
     const p0 = [1, -17];
     const c = adult ? [-24, -20] : [-26, -19];
     const p1 = adult ? [-49, -13] : [-32 - o.stage * 2, -16 - 30 * (1 - o.stage * 0.12)];
+    if (o.wiggle) { const k = Math.sin((o.t || 0) * 5); p1[1] += 5 + k * 4; p1[0] += 3; c[1] += 2 + k; }
     let maxW = adult ? 12 : 8 + o.stage;
     if (o.sp && o.sp.wide) maxW *= 1.35;
+    maxW *= o.belly || 1;
     const N = 16, left = [], right = [], mids = [];
     for (let i = 0; i <= N; i++) {
       const t = i / N;
@@ -565,6 +567,12 @@ const Art = (() => {
       ctx.rect(b.x, b.y, b.w, b.h);
       ctx.clip();
       ctx.globalAlpha = k === 'net' ? 0.45 : 1;
+      // 産卵する場所を探してケース内で動き回る
+      if (who.look.walk) {
+        const d = Math.sin(T * 0.9) * 0.22;
+        if (pose.mode === 'up') ctx.translate(0, d * (sheet || inner).h * 0.5);
+        else ctx.translate(d * inner.w * 0.5, 0);
+      }
       if (pose.mode === 'hang') {
         // フタや天井の網にぶら下がる
         ctx.translate(pose.x, pose.y);
@@ -1183,6 +1191,85 @@ const Art = (() => {
     tag(ctx, 'ものさし (mm)');
   }
 
+  /* 交尾させる場所 (スライド「交尾」)。lid: 飼育ケースのフタの上 / flower: 造花の上 / inCase: フタをした飼育ケースの中。
+     背景を描き、カマキリが乗る線 { y, x0, x1 } を返す。front: true のときは手前に描くもの (ケースの前面) だけを描く */
+  function matePlace(ctx, w, h, id, front) {
+    if (id === 'inCase') {
+      const b = { x: w * 0.22, y: h * 0.1, w: w * 0.56, h: h * 0.82 };
+      if (front) {
+        roundRect(ctx, b.x, b.y, b.w, b.h, 8);
+        ctx.strokeStyle = '#8fa9b4';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        roundRect(ctx, b.x - 4, b.y - 4, b.w + 8, h * 0.07, 6);
+        ctx.fillStyle = '#2d2f31';
+        ctx.fill();
+        ctx.fillStyle = '#6d7377';
+        for (let i = 0; i < 9; i++) ctx.fillRect(b.x + b.w * (0.06 + 0.88 * i / 9), b.y - 4 + h * 0.018, 2, h * 0.035);
+        return null;
+      }
+      ctx.fillStyle = '#efe7d4';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#c9a97a';
+      ctx.fillRect(0, h * 0.92, w, h * 0.08);
+      roundRect(ctx, b.x, b.y, b.w, b.h, 8);
+      ctx.fillStyle = 'rgba(225,240,245,0.6)';
+      ctx.fill();
+      return { y: b.y + b.h - 4, x0: b.x + 6, x1: b.x + b.w - 6 };
+    }
+    if (front) return null;
+    ctx.fillStyle = '#efe7d4';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#c9a97a';
+    ctx.fillRect(0, h * 0.92, w, h * 0.08);
+    if (id === 'flower') {
+      // 造花。横にのびた茎に、葉と花
+      const y = h * 0.62;
+      ctx.strokeStyle = '#3f7a3a';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.02, y + 3);
+      ctx.quadraticCurveTo(w * 0.5, y - 2, w * 0.98, y + 3);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(w * 0.5, y + 2);
+      ctx.lineTo(w * 0.52, h * 0.92);
+      ctx.stroke();
+      ctx.fillStyle = '#5f9e4f';
+      for (const [lx, dir] of [[0.18, 1], [0.36, -1], [0.66, 1], [0.84, -1]]) {
+        ctx.beginPath();
+        ctx.ellipse(w * lx, y + 10, w * 0.05, h * 0.03, dir * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#e88aa8';
+      for (let i = 0; i < 6; i++) {
+        const a = i / 6 * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(w * 0.52 + Math.cos(a) * h * 0.05, h * 0.84 + Math.sin(a) * h * 0.05, h * 0.04, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#f6d36b';
+      ctx.beginPath();
+      ctx.arc(w * 0.52, h * 0.84, h * 0.03, 0, Math.PI * 2);
+      ctx.fill();
+      return { y: y - 1, x0: w * 0.04, x1: w * 0.96 };
+    }
+    // 飼育ケースのフタの上
+    const y = h * 0.6;
+    roundRect(ctx, w * 0.1, y + 8, w * 0.8, h * 0.92 - y - 8, 6);
+    ctx.fillStyle = 'rgba(225,240,245,0.55)';
+    ctx.fill();
+    ctx.strokeStyle = '#8fa9b4';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    roundRect(ctx, w * 0.07, y, w * 0.86, 11, 4);
+    ctx.fillStyle = '#2d2f31';
+    ctx.fill();
+    ctx.fillStyle = '#6d7377';
+    for (let i = 0; i < 12; i++) ctx.fillRect(w * (0.1 + 0.8 * i / 12), y + 3, 2.5, 5);
+    return { y, x0: w * 0.08, x1: w * 0.92 };
+  }
+
   function panelOotheca(ctx, w, h, shape) {
     panelBg(ctx, w, h);
     // 枝につく卵鞘
@@ -1198,6 +1285,6 @@ const Art = (() => {
 
   return {
     mantis, ootheca, cage, caseBox, caseGeom, bug, field, roundRect, bodyColor, palette, rng,
-    panelCoxa, panelWings, panelSternum, panelLegs, panelSize, panelOotheca, BODY_UNITS,
+    panelCoxa, panelWings, panelSternum, panelLegs, panelSize, panelOotheca, matePlace, BODY_UNITS,
   };
 })();

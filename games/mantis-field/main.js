@@ -29,12 +29,32 @@ function weighted(list) {
 
 /* ---------------- 生き物 ---------------- */
 const len = (m) => Math.max(3, Math.round(m.adultLen * STAGES[m.stage].frac));
-const look = (m) => ({ stage: m.stage, color: m.color, sp: SP[m.sp], ind: m });
+const isAdultFemale = (m) => m.sex === 'f' && m.stage >= ADULT;
+// 絵に渡すもの。成虫のメスは、お腹の膨らみと産卵の兆候 (動き回る・お尻の先を動かす) も描く
+function look(m) {
+  const o = { stage: m.stage, color: m.color, sp: SP[m.sp], ind: m };
+  if (m.sex && isAdultFemale(m)) {
+    // 卵ができてきているとき (産む2週前から) と、エサを食べた週はお腹が膨らむ。どちらも同じように見えるので、まぎらわしい
+    if (m.mated && m.layIn <= 2) o.belly = 1.3;
+    else if (m.fed && !m.refuse) o.belly = 1.18;
+    const sg = m.signs || [];
+    o.walk = sg.includes(1);
+    o.wiggle = sg.includes(2);
+  }
+  return o;
+}
+// 今週エサがまだのカマキリ (産卵の兆候でエサを食べないメスは除く)
+const needsFood = (m) => !!m && !m.fed && !m.refuse;
+const randInt = ([a, b]) => a + Math.floor(Math.random() * (b - a + 1));
+const weekId = () => game.year * 100 + game.season * 10 + game.week;
 const regionName = (id) => REGIONS.find((r) => r.id === id).name;
 
 const COLOR_NAMES = { green: '緑色', brown: '褐色', pale: 'うすい緑色', darkBrown: '濃い茶色', satsuma: '緑がかった褐色', kokaGreen: '緑色' };
-function newMantis(spId, stage, from) {
+function newMantis(spId, stage, from, sex) {
   const sp = SP[spId];
+  sex = sex || (Math.random() < 0.5 ? 'f' : 'm');
+  // オスの方がメスより体長も小さい傾向があるが、大きいオスや小さいメスもいる
+  const span = Math.random() < ANY_SIZE ? [0, 1] : sex === 'm' ? MALE_SPAN : FEMALE_SPAN;
   let kind = pick(sp.colors), k = Math.random();
   if (kind === 'koka' && Math.random() < 0.08) kind = 'kokaGreen'; // 稀に緑色型
   let colorName = COLOR_NAMES[kind];
@@ -44,8 +64,9 @@ function newMantis(spId, stage, from) {
   const bumpsL = bumps(), bumpsR = Math.random() < 0.75 ? bumpsL : bumps();
   return {
     no: 0, sp: spId, stage, color: Art.bodyColor(kind, k), colorName,
-    adultLen: Math.round(rand(sp.len[0], sp.len[1])), bumpsL, bumpsR,
+    adultLen: Math.round(sp.len[0] + (sp.len[1] - sp.len[0]) * rand(span[0], span[1])), bumpsL, bumpsR, sex,
     health: 80, toMolt: MOLT_WEEKS, setup: null, from, raised: false, shed: false,
+    mated: false, layIn: 0, signs: null, refuse: false, fakeWeeks: 0, laid: 0,
   };
 }
 
@@ -115,7 +136,7 @@ function setupText(setup) {
 /* ---------------- ゲームの記録 ---------------- */
 function newGame() {
   const dex = {};
-  for (const s of SPECIES) dex[s.id] = { seen: false, ided: false, raised: false, wintered: false };
+  for (const s of SPECIES) dex[s.id] = { seen: false, ided: false, raised: false, wintered: false, laid: false };
   const eggDex = {};
   for (const o of OOTHECAE) eggDex[o.id] = { seen: false, ided: false };
   return { year: 1, season: 0, week: 0, searched: false, nextNo: 1, shelf: Array(SHELF_SLOTS).fill(null), eggs: [], dex, eggDex, log: [], hatchQueue: [] };
@@ -133,7 +154,7 @@ const starCount = () => SPECIES.filter((s) => game.dex[s.id].ided).length;
 
 /* ---------------- 1週間すすめる ---------------- */
 function actNext() {
-  const hungry = game.season !== WINTER && game.shelf.filter((m) => m && !m.fed);
+  const hungry = game.season !== WINTER && game.shelf.filter(needsFood);
   if (hungry && hungry.length) {
     modal('まだエサをあげていない', `<p>${hungry.map((m) => `No.${m.no}`).join('、')} は、今週まだエサを食べていない。エサを食べられなかった週は育たず、げんきが減る。</p>`, [
       { label: 'エサをあげる', cls: 'next', onClick: actFeed },
@@ -146,6 +167,9 @@ function actNext() {
 
 function advanceWeek() {
   const events = [];
+  let laidNow = false;
+  // 前の週までに産まれた、冬が来る前に幼虫が生まれる卵鞘
+  const ready = game.eggs.filter((e) => e.soon);
   const winterNow = game.season === WINTER;
   game.shelf.forEach((m, i) => {
     if (!m) return;
@@ -159,8 +183,8 @@ function advanceWeek() {
     if (before >= 40 && m.health < 40 && m.health > 0 && CASE[m.setup.kind].see > 0) {
       events.push(`No.${m.no} ${sp.name}が弱ってきた。ケースをタップして、気になることを見てみよう。`);
     }
-    // エサを食べられなかった週は育たない
-    const ate = winterNow || m.fed;
+    // エサを食べられなかった週は育たない (産卵の兆候でエサを食べないメスは、げんきが減らないことにした)
+    const ate = winterNow || m.fed || m.refuse;
     if (!ate) {
       m.health = clamp(m.health + HUNGRY);
       events.push(`No.${m.no} ${sp.name}は、今週エサを食べられなかった。`);
@@ -193,6 +217,8 @@ function advanceWeek() {
     if (m.health <= 0) {
       events.push(`No.${m.no} ${sp.name}は、力つきてしまった。`);
       game.shelf[i] = null;
+    } else if (!winterNow && m.sex && isAdultFemale(m)) {
+      if (layWeek(m, events)) laidNow = true;
     }
   });
   events.forEach((e) => say(e));
@@ -206,13 +232,63 @@ function advanceWeek() {
     say(`${SEASONS[game.season].name}になった。`);
   }
   say(`${dateText()}。`);
+  if (ready.length) {
+    game.eggs = game.eggs.filter((e) => !ready.includes(e));
+    game.hatchQueue = [...(game.hatchQueue || []), ...ready.map((e) => e.kind)];
+  }
   save();
-  if (events.some((e) => e.includes('力つき') || e.includes('失敗') || e.includes('弱って'))) modal('この1週間のできごと', events.map((e) => `<p>${esc(e)}</p>`).join(''));
+  if (game.hatchQueue && game.hatchQueue.length) { hatchNext(); return; }
+  if (laidNow || events.some((e) => e.includes('力つき') || e.includes('失敗') || e.includes('弱って'))) modal(laidNow ? '卵鞘を産んだ！<small>OOTHECA</small>' : 'この1週間のできごと', events.map((e) => `<p>${esc(e)}</p>`).join(''));
+}
+
+// 1〜3個の産卵の兆候を選ぶ (LAY_SIGNS の番号)
+function pickSigns() {
+  const idx = [0, 1, 2].sort(() => Math.random() - 0.5);
+  return idx.slice(0, 1 + Math.floor(Math.random() * 3)).sort();
+}
+
+/* 成虫のメスの1週間 (スライド「産卵」)。交尾したメスは卵鞘を産む。産む前の週に兆候が出ることが多いが、出ないこともある。
+   交尾していないメスにも兆候が出ることがあり、おさまったり、ずっと続いたりするが、産卵しない。卵鞘を産んだら true を返す */
+function layWeek(m, events) {
+  const sp = SP[m.sp], had = !!(m.signs && m.signs.length);
+  let laid = false;
+  m.signs = null;
+  if (m.mated) {
+    m.layIn--;
+    if (m.layIn <= 0) {
+      m.mated = false;
+      m.laid = (m.laid || 0) + 1;
+      // 幼虫で冬を越すサツマヒメカマキリの卵鞘は、冬が来る前に幼虫が生まれることにした (ゲームの都合)
+      const soon = sp.overwinter === 'nymph';
+      game.eggs.push({ kind: m.sp, laid: true, soon });
+      game.dex[m.sp].laid = true;
+      if (game.eggDex[m.sp]) game.eggDex[m.sp].seen = true;
+      events.push(`No.${m.no} ${sp.name}が卵鞘を産んだ！ ${soon ? '次の週には、卵鞘から幼虫が生まれる。' : '春になると、卵鞘から幼虫が生まれる。'}`);
+      laid = true;
+    } else if (m.layIn === 1 && Math.random() < LAY.showSigns) m.signs = pickSigns();
+  } else if (m.fakeWeeks > 0) {
+    m.fakeWeeks--;
+    if (m.fakeWeeks > 0) m.signs = m.fakeSigns;
+    else if (had) events.push(`No.${m.no} ${sp.name}の、いつもとちがうようすがおさまった。`);
+  } else if (Math.random() < LAY.fake) {
+    m.fakeWeeks = randInt(LAY.fakeWeeks);
+    m.fakeSigns = pickSigns();
+    m.signs = m.fakeSigns;
+  }
+  m.refuse = !!(m.signs && m.signs.includes(0));
+  if (m.signs && !had) events.push(`No.${m.no} ${sp.name}のようすが、いつもとちがう。ケースをタップして見てみよう。`);
+  return laid;
 }
 
 // 冬。国産カマキリはほとんどの種で卵で冬を越す。サツマヒメカマキリは一部地域を除き幼虫で越冬する
 function winterComes() {
   const lines = [];
+  // サツマヒメカマキリの卵鞘は、冬が来る前に幼虫が生まれる
+  const soon = game.eggs.filter((e) => e.soon);
+  if (soon.length) {
+    game.eggs = game.eggs.filter((e) => !e.soon);
+    game.hatchQueue = [...(game.hatchQueue || []), ...soon.map((e) => e.kind)];
+  }
   game.shelf.forEach((m, i) => {
     if (!m) return;
     const sp = SP[m.sp];
@@ -221,7 +297,7 @@ function winterComes() {
       return;
     }
     lines.push(m.stage >= ADULT
-      ? `No.${m.no} ${sp.name}は、成虫のまま冬をむかえ、一生を終えた。`
+      ? `No.${m.no} ${sp.name}は、${m.mated ? '卵鞘を産まないまま' : '成虫のまま'}冬をむかえ、一生を終えた。`
       : `No.${m.no} ${sp.name}は、成虫になれないまま冬をむかえ、一生を終えた。`);
     game.shelf[i] = null;
   });
@@ -230,18 +306,22 @@ function winterComes() {
   modal('冬が来た<small>WINTER</small>',
     `<p>国産カマキリはほとんどの種で卵で冬を越します。サツマヒメカマキリの場合は、一部地域を除き幼虫で越冬します。</p>
      ${lines.length ? lines.map((l) => `<p class="sub">${esc(l)}</p>`).join('') : ''}
-     <p>冬のあいだは、卵鞘をさがしてみよう。春になると、連れて帰った卵鞘から幼虫が生まれる。</p>`);
+     <p>冬のあいだは、卵鞘をさがしてみよう。春になると、連れて帰った卵鞘や、棚で産まれた卵鞘から幼虫が生まれる。</p>`,
+    [{ label: soon.length ? '幼虫が生まれる卵鞘を見る' : 'とじる', onClick: soon.length ? hatchNext : null }]);
 }
 
 function yearEnd() {
   for (const m of game.shelf) if (m && SP[m.sp].overwinter === 'nymph') game.dex[m.sp].wintered = true;
   const raised = SPECIES.filter((s) => game.dex[s.id].raised).map((s) => s.name);
   const wintered = SPECIES.filter((s) => game.dex[s.id].wintered).map((s) => s.name);
+  const laid = SPECIES.filter((s) => game.dex[s.id].laid).map((s) => s.name);
+  const laidEggs = game.eggs.filter((e) => e.laid).length;
   const html = `
     <p>図鑑の★ (見分けられた種類): <b>${starCount()} / ${SPECIES.length}</b></p>
     <p>成虫まで育てた種類: <b>${raised.length ? raised.join('、') : 'まだない'}</b></p>
     <p>幼虫で冬を越した: <b>${wintered.length ? wintered.join('、') : 'まだない'}</b></p>
-    <p>連れて帰った卵鞘: <b>${game.eggs.length}個</b></p>
+    <p>卵鞘を産ませた種類: <b>${laid.length ? laid.join('、') : 'まだない'}</b></p>
+    <p>春に幼虫が生まれる卵鞘: <b>${game.eggs.length}個</b>${laidEggs ? ` (うち棚で産まれた卵鞘 ${laidEggs}個)` : ''}</p>
     <p class="sub">次の春へ進むと、卵鞘から幼虫が生まれる。図鑑の記録はそのまま引きつぐ。</p>`;
   modal(`${game.year}年目のまとめ<small>YEAR ${game.year}</small>`, html, [
     { label: '次の春へ', cls: 'next', onClick: nextSpring },
@@ -300,9 +380,15 @@ function feedLine(m) {
 
 function actFeed() {
   if (game.season === WINTER) { modal('エサをあげる', '<p>このゲームでは、冬のあいだは育たないので、エサはあげなくていいことにしている。</p>'); return; }
-  const todo = game.shelf.map((m, i) => ({ m, i })).filter((o) => o.m && !o.m.fed);
-  if (!todo.length) { modal('エサをあげる', `<p>${game.shelf.some(Boolean) ? '今週は、みんなもうエサを食べた。' : '棚にカマキリがいない。'}</p>`); return; }
-  const lines = [], watch = [];
+  const todo = game.shelf.map((m, i) => ({ m, i })).filter((o) => needsFood(o.m));
+  const refuse = game.shelf.filter((m) => m && !m.fed && m.refuse).map((m) => `No.${m.no} ${SP[m.sp].name}: エサを入れても食べなかった。産卵が近いのかも？`);
+  if (!todo.length) {
+    const others = game.shelf.filter((m) => m && m.fed).length;
+    const msg = !game.shelf.some(Boolean) ? '棚にカマキリがいない。' : !others ? '' : refuse.length ? '今週は、ほかのカマキリはもうエサを食べた。' : '今週は、みんなもうエサを食べた。';
+    modal('エサをあげる', `${refuse.map((l) => `<p>${esc(l)}</p>`).join('')}${msg ? `<p>${msg}</p>` : ''}${refuse.length ? `<p class="sub">${esc(SIGN_NOTE)}</p>` : ''}`);
+    return;
+  }
+  const lines = [...refuse], watch = [];
   for (const { m, i } of todo) {
     if (watchReason(m.setup)) watch.push(i);
     else { m.fed = true; lines.push(feedLine(m)); }
@@ -508,7 +594,8 @@ function goPlace(place) {
   const f = encounter(place);
   const fd = { place, find: f, seed: Math.floor(Math.random() * 1e9) };
   if (f.sp) {
-    fd.m = newMantis(f.sp, f.stage, `${regionName(place.region)}の${place.name}`);
+    // スライドでは、照明にオスが飛んでくることもある。ゲームでは、照明で見つかるのはオスだけにした
+    fd.m = newMantis(f.sp, f.stage, `${regionName(place.region)}の${place.name}`, f.light ? 'm' : null);
     game.dex[f.sp].seen = true;
   }
   if (f.egg) game.eggDex[f.egg].seen = true;
@@ -595,7 +682,7 @@ function featureText(m, tab) {
     return '前胸腹板 (前胸のおなか側) には、見分けるポイントは見つからない。';
   }
   if (tab === 'legs') return sp.flaps ? '中脚・後脚に、ヒレのような突起がある。' : '中脚・後脚には、見分けるポイントは見つからない。';
-  if (tab === 'size') return `体長 約${len(m)}mm (${STAGES[m.stage].name})。体の色は${m.colorName}。${sp.slender ? '体が細長い。' : ''}`;
+  if (tab === 'size') return `体長 約${len(m)}mm (${STAGES[m.stage].name}・${SEXES[m.sex]})。体の色は${m.colorName}。${sp.slender ? '体が細長い。' : ''}`;
   return `${m.from}で見つけた。${field && field.find.light ? '夜、照明に飛んできたオス。' : ''}季節は${SEASONS[game.season].name}。`;
 }
 
@@ -798,14 +885,15 @@ function openCase(i) {
   const iss = issues(m);
   // 脱皮に失敗した週は、げんきがまだ高くても失敗したことがわかるようにする
   const healthText = m.moltFail && m.health >= 40 ? '脱皮に失敗して、少し弱っている' : m.health >= 70 ? '元気そう' : m.health >= 40 ? 'ちょっと元気がない' : 'かなり弱っている';
-  card.innerHTML = `<h2>No.${m.no} ${esc(sp.name)}<small>${esc(STAGES[m.stage].name)}・体長 約${len(m)}mm</small></h2>
+  card.innerHTML = `<h2>No.${m.no} ${esc(sp.name)}<small>${esc(STAGES[m.stage].name)}・${SEXES[m.sex]}・体長 約${len(m)}mm</small></h2>
     <div class="panelBox"></div>
     <p class="sub">${esc(setupText(m.setup))}</p>
     ${visible ? `<p>ようす: <b>${healthText}</b>${m.stage >= ADULT ? (m.raised ? '・成虫まで育った' : '') : ''}</p>
+      ${femaleHTML(m)}
       <h3>気になること</h3>${iss.length ? `<ul>${iss.map((x) => `<li>${esc(x.text)}</li>`).join('')}</ul>` : '<p>とくにない。落ち着いてすごしている。</p>'}`
       : '<p>洗濯ネットごしで、中のようすがよく見えない。全体がメッシュなので脱皮はしやすい。</p>'}
     ${c.see === 1 ? '<p class="sub">メッシュで観察しにくいけど、1面が透明なのでそこから見える。</p>' : ''}
-    ${game.season === WINTER ? '' : `<p>エサ: <b>${m.fed ? '今週はもう食べた' : 'まだ食べていない'}</b>${!m.fed && watchReason(m.setup) ? '・見張りが必要' : ''}</p>`}
+    ${game.season === WINTER ? '' : `<p>エサ: <b>${m.fed ? '今週はもう食べた' : m.refuse ? 'エサを食べない' : 'まだ食べていない'}</b>${needsFood(m) && watchReason(m.setup) ? '・見張りが必要' : ''}</p>`}
     <p class="sub">${esc(m.from)}</p><div class="btns"></div>`;
   const pw = Math.min(340, window.innerWidth - 80), ph = Math.round(pw * 0.66);
   const { cv, c2 } = makeCanvas(pw, ph);
@@ -820,7 +908,7 @@ function openCase(i) {
       Art.cage(c2, { x: pw * 0.1, y: ph * 0.06, w: pw * 0.8, h: ph * 0.94 - 12 }, m.setup, { look: look(m), len: len(m) }, { T, seed: m.no });
     },
   };
-  const feedBtn = game.season !== WINTER && !m.fed ? [{
+  const feedBtn = game.season !== WINTER && needsFood(m) ? [{
     label: watchReason(m.setup) ? '見張ってエサをあげる' : 'エサをあげる', cls: 'next',
     onClick: () => {
       if (watchReason(m.setup)) { feedWatch(i, () => openCase(i)); return; }
@@ -830,18 +918,352 @@ function openCase(i) {
       openCase(i);
     },
   }] : [];
+  const mateBtn = game.season !== WINTER && partnersOf(i).length ? [{ label: '交尾させる', onClick: () => mateSetup(i) }] : [];
   addButtons(card.querySelector('.btns'), [
     ...feedBtn,
+    ...mateBtn,
     { label: 'ケースを作りなおす', onClick: () => buildCase(m, m.setup, (setup) => { m.setup = setup; say(`No.${m.no}のケースを作りなおした (${setupText(setup)})。`); save(); openCase(i); }) },
     { label: 'とじる' },
   ]);
 }
 
+// 成虫のメスのようす (スライド「産卵」)
+function femaleHTML(m) {
+  if (!m.sex || !isAdultFemale(m)) return '';
+  const out = [];
+  if (m.mated) out.push('<p>交尾した。卵鞘を産むのを待とう。</p>');
+  if (m.signs && m.signs.length) {
+    out.push(`<h3>いつもとちがうようす</h3><ul>${m.signs.map((k) => `<li>${esc(LAY_SIGNS[k])}</li>`).join('')}</ul><p class="sub">${esc(SIGN_NOTE)}</p>`);
+  }
+  if (look(m).belly) out.push('<p class="sub">お腹が膨らんでいる。お腹が膨らんでくると卵ができてきていて、産卵が近くなってきた目安になることがある。ただ、エサをたくさん食べた時もお腹が膨らむので、まぎらわしい。</p>');
+  return out.join('');
+}
+
+/* ---------------- 交尾させる (スライド「交尾」) ---------------- */
+// 交尾の相手になれるカマキリ。同じ種類の成虫で、オスとメス
+function partnersOf(i) {
+  const m = game.shelf[i];
+  if (!m || !m.sex || m.stage < ADULT) return [];
+  return game.shelf.map((p, j) => ({ p, j })).filter(({ p }) => p && p !== m && p.sp === m.sp && p.stage >= ADULT && p.sex && p.sex !== m.sex);
+}
+
+function mateSetup(i) {
+  const m = game.shelf[i];
+  const parts = partnersOf(i);
+  if (!parts.length) return;
+  const sel = { j: parts[0].j, place: 'lid' };
+  const card = openModal();
+  const render = () => {
+    const other = game.shelf[sel.j];
+    const F = m.sex === 'f' ? m : other, M = m.sex === 'f' ? other : m;
+    const fi = game.shelf.indexOf(F), mi = game.shelf.indexOf(M);
+    let blocked = '';
+    if (F.mated) blocked = `メスの No.${F.no} は交尾した。卵鞘を産むのを待とう。`;
+    else if (F.mateWeek === weekId()) blocked = `メスの No.${F.no} は、今週はもう交尾させてみた。次の週にまたためそう。`;
+    const notes = [];
+    if (needsFood(F)) notes.push('メスが今週まだエサを食べていない。メスが空腹だと、エサやオスにより反応するようになる。先にエサをあげよう。');
+    if (len(M) > len(F)) notes.push(`オス (約${len(M)}mm) がメス (約${len(F)}mm) より長い。オスがメスより体長が長いと、交尾する時にお腹の先がメスのお腹の先にとどきにくく、交尾の途中でやめてしまうことがある。できるだけメスより体長が小さいオスを交尾させよう。`);
+    card.innerHTML = `<h2>交尾させる<small>${esc(SP[m.sp].name)}・No.${m.no} ${SEXES[m.sex]} (約${len(m)}mm)</small></h2>
+      <h3>相手の${m.sex === 'f' ? 'オス' : 'メス'}</h3><div class="optBtns pair"></div>
+      <h3>どこで交尾させる？</h3><div class="optBtns where"></div><p class="sub">${esc(MATE_PLACE[sel.place].text)}</p>
+      ${notes.map((n) => `<p class="sub warn">${esc(n)}</p>`).join('')}
+      ${blocked ? `<p><b>${esc(blocked)}</b></p>` : '<p class="sub">メスはオスを見ると獲物だと思って襲ってしまう。メスの視界にオスを入れず、メスの後ろや背中側からオスを近づけよう。</p>'}
+      <div class="btns"></div>`;
+    for (const { p, j } of parts) {
+      const b = document.createElement('button');
+      b.textContent = `No.${p.no} ${SEX_MARK[p.sex]} 約${len(p)}mm`;
+      b.setAttribute('aria-pressed', String(sel.j === j));
+      b.onclick = () => { sel.j = j; render(); };
+      card.querySelector('.pair').append(b);
+    }
+    for (const pl of MATE_PLACES) {
+      const b = document.createElement('button');
+      b.textContent = pl.name;
+      b.setAttribute('aria-pressed', String(sel.place === pl.id));
+      b.onclick = () => { sel.place = pl.id; render(); };
+      card.querySelector('.where').append(b);
+    }
+    const go = sel.place === 'inCase' ? 'ケースの中で交尾させる' : 'ケースから出して交尾させる';
+    addButtons(card.querySelector('.btns'), [
+      ...(blocked ? [] : [{ label: go, cls: 'next', onClick: () => mateGame(fi, mi, sel.place) }]),
+      { label: 'もどる', onClick: () => openCase(i) },
+    ]);
+  };
+  render();
+}
+
+/* 交尾のミニゲーム。画面を押しているあいだ、オスがそちらへ歩く。メスの前 (視界) に入ると、メスはオスを見つめ、やがてねらって襲う。
+   メスの後ろから近づくと、オスが飛び乗って交尾が始まる。交尾の途中もメスがオスのほうを向くので、目を離さず気をそらす */
+function mateGame(fi, mi, placeId) {
+  const F = game.shelf[fi], M = game.shelf[mi];
+  if (!F || !M) return;
+  const sp = SP[F.sp], place = MATE_PLACE[placeId];
+  F.mateWeek = weekId();
+  save();
+  const hk = needsFood(F) ? MATE.hungry : 1;
+  const longMale = len(M) > len(F);
+  const card = openModal();
+  card.innerHTML = `<h2>交尾させる<small>${esc(sp.name)}・メス No.${F.no} (約${len(F)}mm)・オス No.${M.no} (約${len(M)}mm)</small></h2>
+    <p class="sub">${esc(place.text)} 画面を押しているあいだ、オスがそちらへ歩く。メスの視界 (黄色いところ) にオスを入れず、後ろから近づけよう。</p>
+    <div class="panelBox"></div><p class="feat"></p><div class="btns live"></div><div class="btns end"></div>`;
+  const pw = Math.min(340, window.innerWidth - 80), ph = Math.round(pw * 0.66);
+  const { cv, c2 } = makeCanvas(pw, ph);
+  cv.style.touchAction = 'none';
+  card.querySelector('.panelBox').append(cv);
+  const feat = card.querySelector('.feat'), live = card.querySelector('.live'), end = card.querySelector('.end');
+  const plat = Art.matePlace(c2, pw, ph, placeId);
+  // 2匹とも、長いほうが足場の幅に対して決まった大きさになるように描く (ケースの中はせまい)
+  const pxmm = (plat.x1 - plat.x0) * (placeId === 'inCase' ? 0.42 : 0.34) / Math.max(len(F), len(M));
+  const sF = len(F) * pxmm / Art.BODY_UNITS, sM = len(M) * pxmm / Art.BODY_UNITS;
+  const VIEW = 37 * sF + pw * 0.2;          // メスの視界 (頭の前)
+  const REACH = 37 * sF + 28 * sM;          // ここまで前に来ると、すぐ捕まる
+  const BACK = 51 * sF + 30 * sM;           // ここまで後ろに来ると、オスが飛び乗る
+  const xMin = plat.x0 + 30 * sM, xMax = plat.x1 - 30 * sM;
+  const fx = plat.x0 + (plat.x1 - plat.x0) * (placeId === 'inCase' ? 0.6 : 0.58);
+  const st = {
+    phase: 'approach', ff: -1, mx: xMin,   // はじめ、メスはオスのいるほうを向いている (オスは視界の外)
+    mDir: 1, px: null,
+    turnAt: T + rand(...MATE.turn) / hk, stare: 0, aimT: 0, jumpT: 0, mateT: 0, nextLook: 0, lookWin: 0,
+    rescueT: 0, cool: 0, mated: false, msg: '', msgT: 0, quitChecked: false, leaveT: 0,
+  };
+  let lastT = T, over = false;
+  const say2 = (t, sec) => { st.msg = t; st.msgT = sec || 2.2; };
+  const dxOf = () => (st.mx - fx) * st.ff;   // + ならメスの前
+  const inView = () => dxOf() > 0 && dxOf() < VIEW;
+
+  const btn = (label, cls, fn) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.onclick = fn;
+    return b;
+  };
+  // 気をそらす (指や餌で)
+  const distract = () => {
+    if (over || st.cool > 0) return;
+    st.cool = 1.2;
+    if (st.phase === 'mating') {
+      if (st.lookWin > 0) { st.lookWin = 0; say2('指で気をそらした。メスがまた前を向いた。'); }
+      else say2('いまは、そっと見守ろう。');
+      return;
+    }
+    const ok = Math.random() < (st.phase === 'aim' ? 0.35 : 0.7);
+    if (ok) {
+      st.ff = st.mx < fx ? 1 : -1;   // オスのいないほうを向かせる
+      st.stare = 0;
+      st.phase = 'approach';
+      st.turnAt = T + rand(...MATE.turn) / hk;
+      say2('指やエサで気をそらした。メスがオスのいないほうを向いた。');
+    } else say2(st.phase === 'aim' ? 'メスはずっとオスをねらっている…いったん離そう。' : '気をそらせなかった。');
+  };
+  // いったんオスを移動させて、やり直す
+  const retreat = () => {
+    if (over) return;
+    st.mx = st.mx < fx ? xMin : xMax;
+    st.stare = Math.max(0, st.stare - 0.6);
+    st.phase = 'approach';
+    say2(inView() ? 'オスを離したけど、ここもメスから見えている。' : 'オスをいったん離した。やり直そう。');
+  };
+  const setLive = (list) => { live.innerHTML = ''; for (const b of list) live.append(b); };
+  const approachBtns = () => setLive([btn('指やエサで気をそらす', '', distract), btn('いったん離して、やり直す', '', retreat)]);
+  approachBtns();
+  addButtons(end, [{ label: 'やめる (ケースにもどす)' }]);
+
+  const startRescue = (why) => {
+    st.phase = 'caught';
+    st.rescueT = MATE.rescue;
+    end.innerHTML = '';   // 助けている途中では、やめられない
+    say2(`${why} 助けないと、オスが食べられてしまう。`, 99);
+    setLive([
+      btn('関節が動く方向に、そっと指で動かす', 'next', () => finish('gentle')),
+      btn('ひっぱって助ける', '', () => finish('pull')),
+    ]);
+  };
+
+  function finish(kind) {
+    if (over) return;
+    over = true;
+    st.phase = kind === 'eaten' ? 'eaten' : 'done';
+    st.lookWin = 0;
+    st.leaveT = 0;
+    setLive([]);
+    const out = [];
+    if (st.mated) {
+      F.mated = true;
+      F.layIn = randInt(LAY.weeks);
+      F.fakeWeeks = 0;
+      // 次の週に産むときは、今週のうちに兆候が出ることがある
+      F.signs = F.layIn === 1 && Math.random() < LAY.showSigns ? pickSigns() : null;
+      F.refuse = !!(F.signs && F.signs.includes(0));
+      say(`No.${F.no} ${sp.name}が交尾した。`);
+    }
+    if (kind === 'ok') out.push('交尾が終わって、オスはメスから離れていった。');
+    if (kind === 'quit') out.push('オスのお腹が無理な方向に折れ曲がって、苦しいのか、交尾の途中でやめてしまった。体長が大きいオスは、大きいメスと交尾させるのがいい。');
+    if (kind === 'gentle' || kind === 'pull') { st.mx = clamp(fx + st.ff * (REACH + 8), xMin, xMax); st.mDir = st.ff; }
+    if (kind === 'gentle') out.push('関節で元々カマキリ自身が動かせる方向に、そっと指で動かした。メスもケガをせずに、オスを助けられた。');
+    if (kind === 'pull') {
+      M.health = clamp(M.health + PULL_HURT.male, 1);
+      F.health = clamp(F.health + PULL_HURT.female, 1);
+      out.push('無理に引っ張ったので、オスの体でメスにつかまれた部分が傷ついて、メスもケガをしてしまった。');
+      say(`No.${M.no}とNo.${F.no}がケガをした。`);
+    }
+    if (kind === 'eaten') {
+      const j = game.shelf.indexOf(M);
+      if (j >= 0) game.shelf[j] = null;
+      out.push('助けが間にあわず、オスはメスに食べられてしまった…。');
+      say(`No.${M.no} ${sp.name}のオスが、メスに食べられてしまった。`);
+    }
+    if (st.mated) out.push('交尾できた！ 卵鞘を産むのを待とう。すぐ〜数日以内に産卵する兆候が出ることがある。');
+    else if (kind !== 'abort') out.push('今回は交尾できなかった。');
+    save();
+    renderHUD();
+    st.msg = '';
+    feat.textContent = out.join(' ');
+    end.innerHTML = '';
+    addButtons(end, [{ label: 'メスのケースを見る', cls: 'next', onClick: () => (game.shelf[fi] === F ? openCase(fi) : null) }, { label: 'とじる' }]);
+  }
+
+  const toX = (e) => { const r = cv.getBoundingClientRect(); return (e.clientX - r.left) * pw / r.width; };
+  // 最後に触れた指だけを追う
+  let pid = null;
+  cv.addEventListener('pointerdown', (e) => { pid = e.pointerId; st.px = toX(e); cv.setPointerCapture?.(e.pointerId); });
+  cv.addEventListener('pointermove', (e) => { if (e.pointerId === pid) st.px = toX(e); });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) cv.addEventListener(ev, (e) => { if (e.pointerId === pid) { pid = null; st.px = null; } });
+
+  const drawOne = (m, x, y, face, s, extra, rot) => {
+    c2.save();
+    c2.translate(x, y);
+    if (rot) c2.rotate(rot);
+    c2.scale(face, 1);
+    Art.mantis(c2, 0, 0, s, { ...look(m), t: T, ...extra });
+    c2.restore();
+  };
+  const backPos = () => ({ x: fx - st.ff * 12 * sF, y: plat.y - 23 * sF });
+
+  modalAnim = {
+    draw: () => {
+      const dt = Math.min(0.05, Math.max(0, T - lastT));
+      lastT = T;
+      st.cool = Math.max(0, st.cool - dt);
+      if (st.msgT > 0) st.msgT -= dt;
+      if (!over) {
+        if (st.phase === 'approach' || st.phase === 'aim') {
+          if (st.px !== null && Math.abs(st.px - st.mx) > 2) {
+            st.mDir = Math.sign(st.px - st.mx);
+            st.mx = clamp(st.mx + st.mDir * pw * 0.1 * dt, xMin, xMax);
+          }
+          const dx = dxOf();
+          if (dx > 0 && dx < REACH) startRescue('オスがメスの前に出てしまい、捕まった！');
+          else if (dx < 0 && -dx < BACK) {
+            st.phase = 'jump';
+            st.jumpT = 0;
+            st.jx = st.mx;
+            setLive([]);
+            say2('オスがメスに気づいて、飛び乗った！');
+          } else if (inView()) {
+            st.stare += dt * hk / MATE.stare;
+            st.turnAt = Math.max(st.turnAt, T + 0.5);   // オスを見ているあいだは向きを変えない
+            if (st.phase === 'approach' && st.stare >= 1) { st.phase = 'aim'; st.aimT = 0; say2('メスがずっとオスを見ている。ねらっている！', 3); }
+            if (st.phase === 'aim') {
+              st.aimT += dt * hk;
+              if (st.aimT >= MATE.aim) startRescue('メスがオスに襲いかかって、捕まえた！');
+            }
+          } else {
+            st.stare = Math.max(0, st.stare - dt * 0.8);
+            if (st.phase === 'aim') st.phase = 'approach';
+            if (T >= st.turnAt) {
+              st.ff = -st.ff;
+              st.turnAt = T + rand(...MATE.turn) / hk;
+              say2('メスが向きを変えた！');
+            }
+          }
+        } else if (st.phase === 'jump') {
+          st.jumpT += dt / 0.5;
+          if (st.jumpT >= 1) {
+            st.phase = 'mating';
+            st.mateT = 0;
+            st.nextLook = rand(1.4, 2.4);
+            setLive([btn('指で気をそらす', '', distract)]);
+            say2('オスがお腹を曲げ、交尾が始まった。オスは必ず右側からお腹を曲げて交尾する。目を離さずに見守ろう。', 4);
+          }
+        } else if (st.phase === 'mating') {
+          st.mateT += dt;
+          if (st.lookWin > 0) {
+            st.lookWin -= dt;
+            if (st.lookWin <= 0) startRescue('メスがオスを捕まえた！');
+          } else if (st.mateT >= st.nextLook && st.mateT < MATE.mate - 1) {
+            st.nextLook = st.mateT + rand(1.4, 2.4);
+            if (Math.random() < Math.min(0.9, MATE.lookBack * hk)) { st.lookWin = 1.5; say2('メスがオスのほうを向いた！ 気をそらそう！', 1.5); }
+          }
+          if (st.phase === 'mating' && longMale && !st.quitChecked && st.mateT > MATE.mate * 0.45) {
+            st.quitChecked = true;
+            if (Math.random() < MATE.quitLong) { st.mx = backPos().x - st.ff * 20 * sF; st.mDir = -st.ff; finish('quit'); }
+          }
+          if (!over && st.phase === 'mating' && st.mateT >= MATE.mate && st.lookWin <= 0) {
+            st.mated = true;
+            st.mx = backPos().x - st.ff * 20 * sF;
+            st.mDir = -st.ff;
+            // 交尾の後も、逃げ場がないとオスが捕まりやすい
+            if (Math.random() < Math.min(0.9, (place.escape ? MATE.afterEscape : MATE.after) * hk)) startRescue('交尾が終わったとたん、メスがオスを捕まえた！');
+            else finish('ok');
+          }
+        } else if (st.phase === 'caught') {
+          st.rescueT -= dt;
+          if (st.rescueT <= 0) finish('eaten');
+        }
+        if (!over) {
+          const tip = st.phase === 'caught' ? `のこり ${Math.ceil(st.rescueT)} 秒 ` : st.phase === 'mating' ? `交尾中… ${Math.min(100, Math.round(st.mateT / MATE.mate * 100))}% ` : '';
+          feat.textContent = `${tip}${st.msgT > 0 ? st.msg : st.phase === 'aim' ? 'メスがねらっている！ いったん離すか、気をそらそう。' : st.phase === 'mating' ? '目を離さずに見守ろう。' : st.phase === 'caught' ? st.msg : 'メスの後ろから近づけよう。'}`;
+        }
+      } else if (st.phase === 'done') {
+        st.leaveT += dt;
+        st.mx = clamp(st.mx + st.mDir * pw * 0.12 * dt, xMin, xMax);
+      }
+      // ---- 描く ----
+      c2.clearRect(0, 0, pw, ph);
+      Art.matePlace(c2, pw, ph, placeId);
+      const headX = fx + st.ff * 30 * sF, headY = plat.y - 44 * sF;
+      if (st.phase === 'approach' || st.phase === 'aim') {
+        // メスの視界
+        c2.save();
+        c2.beginPath();
+        c2.moveTo(headX, headY);
+        c2.arc(headX, headY, VIEW - 30 * sF, st.ff > 0 ? -0.55 : Math.PI - 0.6, st.ff > 0 ? 0.6 : Math.PI + 0.55);
+        c2.closePath();
+        c2.fillStyle = st.phase === 'aim' ? 'rgba(217,83,79,0.25)' : `rgba(240,190,60,${0.14 + 0.18 * Math.min(1, st.stare)})`;
+        c2.fill();
+        c2.restore();
+      }
+      const fAim = st.phase === 'aim' || st.lookWin > 0 || st.phase === 'caught' ? Math.sin(T * 8) * 0.15 - 0.4 : Math.sin(T * 0.6) * 0.25;
+      drawOne(F, fx, plat.y, st.ff, sF, { aim: fAim });
+      if (st.phase === 'approach' || st.phase === 'aim' || st.phase === 'done') {
+        drawOne(M, st.mx, plat.y, st.mDir, sM, { aim: Math.sin(T * 0.7) * 0.2 });
+      } else if (st.phase === 'jump') {
+        const bp = backPos(), k = Math.min(1, st.jumpT);
+        const x = st.jx + (bp.x - st.jx) * k, y = plat.y + (bp.y - plat.y) * k - Math.sin(k * Math.PI) * 30 * sF;
+        drawOne(M, x, y, st.ff, sM, {}, -0.1 * st.ff * k);
+      } else if (st.phase === 'mating') {
+        const bp = backPos();
+        drawOne(M, bp.x, bp.y, st.ff, sM, { wiggle: true }, -0.12 * st.ff);
+      } else if (st.phase === 'caught') {
+        drawOne(M, fx + st.ff * 46 * sF, plat.y - 34 * sF + Math.sin(T * 14) * 1.5, -st.ff, sM, {}, st.ff * (0.5 + Math.sin(T * 10) * 0.08));
+      }
+      Art.matePlace(c2, pw, ph, placeId, true);
+      if (st.phase === 'aim' || st.lookWin > 0 || st.phase === 'caught' || (st.phase === 'approach' && inView())) {
+        c2.fillStyle = st.phase === 'approach' ? '#b07a1c' : '#d9534f';
+        c2.font = `bold ${Math.round(pw * 0.07)}px sans-serif`;
+        c2.textAlign = 'center';
+        c2.fillText('!', fx + st.ff * 26 * sF, headY - 26 * sF);
+      }
+    },
+  };
+}
+
 /* ---------------- 図鑑 ---------------- */
 function showDex(back) {
   const card = openModal();
-  const mark = (d) => `${d.ided ? '★' : d.seen ? '・' : '　'}${d.raised ? ' 🏅' : ''}${d.wintered ? ' ❄' : ''}`;
-  card.innerHTML = `<h2>カマキリ図鑑<small>★見分けた 🏅成虫まで育てた ❄幼虫で冬を越した</small></h2><div class="dex"></div>
+  const mark = (d) => `${d.ided ? '★' : d.seen ? '・' : '　'}${d.raised ? ' 🏅' : ''}${d.laid ? ' 🥚' : ''}${d.wintered ? ' ❄' : ''}`;
+  card.innerHTML = `<h2>カマキリ図鑑<small>★見分けた 🏅成虫まで育てた 🥚卵鞘を産ませた ❄幼虫で冬を越した</small></h2><div class="dex"></div>
     <h3>卵鞘</h3><div class="dexEggs"></div><h3>飼い方メモ</h3><div class="dexCare"></div><div class="btns"></div>`;
   const dex = card.querySelector('.dex');
   for (const s of SPECIES) {
@@ -865,6 +1287,8 @@ function showDex(back) {
       <p>縦置き: ${esc(STAND_TEXT.tate)}</p><p>横置き: ${esc(STAND_TEXT.yoko)}</p><p>${esc(LID_NET_TEXT)}</p></details>`,
     `<details><summary><b>エサの与え方</b></summary><p>エサの虫はレッドローチやコオロギ。</p>${FEEDS.map((f) => `<p>${esc(f.name)}: ${esc(f.text)}</p>`).join('')}
       <p>縦置きと横置きは、使うケースの大きさや足場、餌の与え方などの目的に適しているのを選びましょう。</p></details>`,
+    `<details><summary><b>交尾</b></summary>${MATE_TEXT.map((t) => `<p>${esc(t)}</p>`).join('')}</details>`,
+    `<details><summary><b>産卵</b></summary>${LAY_TEXT.map((t) => `<p>${esc(t)}</p>`).join('')}</details>`,
   ].join('');
   addButtons(card.querySelector('.btns'), [{ label: 'とじる', onClick: back }]);
 }
@@ -880,7 +1304,7 @@ function titleScreen() {
   btns.push({ label: 'はじめから', onClick: saved ? confirmNew : startNew });
   btns.push({ label: '図鑑を見る', onClick: () => { game = saved; showDex(titleScreen); } });
   modal('カマキリ採集飼育帳<small>MANTIS FIELD</small>',
-    '<p>いろいろな場所でカマキリをさがして、種類を見分けよう。連れて帰ったら、ケースと足場と置き方を選んで飼育ケースを用意し、エサをあげて成虫まで育てよう。</p>', btns);
+    '<p>いろいろな場所でカマキリをさがして、種類を見分けよう。連れて帰ったら、ケースと足場と置き方を選んで飼育ケースを用意し、エサをあげて成虫まで育てよう。同じ種類のオスとメスがそろったら、交尾させて卵鞘を産ませよう。</p>', btns);
   $('modal').classList.add('low');
 }
 
@@ -894,11 +1318,16 @@ function startNew() {
   scene = 'shelf';
   showHUD(true);
   say(`${dateText()}。`);
-  modal('1年目の春<small>SPRING</small>', '<p>カマキリをさがしに行こう。見つけたら種類を見分けて、飼育ケースを用意して育てよう。</p><p class="sub">1週間に1回、さがしに行ける。エサは1週間に1回あげる。ケースの棚には6つまで置ける。冬が来る前に成虫まで育てよう。</p>');
+  modal('1年目の春<small>SPRING</small>', '<p>カマキリをさがしに行こう。見つけたら種類を見分けて、飼育ケースを用意して育てよう。</p><p class="sub">1週間に1回、さがしに行ける。エサは1週間に1回あげる。ケースの棚には6つまで置ける。冬が来る前に成虫まで育てて、同じ種類のオスとメスを交尾させよう。産まれた卵鞘からは、次の春に幼虫が生まれる。</p>');
 }
 
 function resume(saved) {
   game = saved;
+  // 前のセーブにはオスとメスが無い。そのときは、ここで決める
+  const fix = (m, male) => { if (m && !m.sex) m.sex = male ? 'm' : Math.random() < 0.5 ? 'f' : 'm'; };
+  game.shelf.forEach((m) => fix(m));
+  if (game.field) fix(game.field.m, game.field.find && game.field.find.light);
+  save();
   scene = 'shelf';
   showHUD(true);
   renderHUD();
@@ -948,7 +1377,7 @@ function renderHUD() {
   const sb = document.querySelector('#actions [data-act="search"]');
   sb.disabled = game.searched;
   sb.querySelector('small').textContent = game.searched ? '今週は行った' : 'さがしに行く';
-  const hungry = game.season !== WINTER && game.shelf.some((m) => m && !m.fed);
+  const hungry = game.season !== WINTER && game.shelf.some(needsFood);
   document.querySelector('#actions [data-act="feed"]').classList.toggle('due', hungry);
 }
 
@@ -1023,8 +1452,9 @@ function drawShelf() {
     if (!demo) mark = c.see === 0 ? '#b8b8b0' : m.health >= 70 ? '#5cb85c' : m.health >= 40 ? '#f0ad4e' : '#d9534f';
     const tags = [];
     if (m.shed) tags.push(['脱皮した！', '#b5476a']);
-    if (!demo && !m.fed && game.season !== WINTER) tags.push(['エサまだ', '#b06a12']);
-    Art.cage(ctx, cell, m.setup, { look: look(m), len: len(m) }, { T: T + i * 1.3, seed: i + 3, label: demo ? `${[14, 7, 3, 13, 0, 5][i]}` : `No.${m.no}`, mark, tags });
+    if (!demo && needsFood(m) && game.season !== WINTER) tags.push(['エサまだ', '#b06a12']);
+    if (!demo && m.signs && m.signs.length) tags.push(['ようすが変', '#7a4fa0']);
+    Art.cage(ctx, cell, m.setup, { look: look(m), len: len(m) }, { T: T + i * 1.3, seed: i + 3, label: demo ? `${[14, 7, 3, 13, 0, 5][i]}` : `No.${m.no}${SEX_MARK[m.sex] || ''}`, mark, tags });
   });
 }
 
